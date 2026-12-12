@@ -1,25 +1,61 @@
 {
   "expo": {
-    "name": "biomarker-collector",
+    "name": "Biomarker Collector",
     "slug": "biomarker-collector",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": false,
+      "bundleIdentifier": "com.yourname.biomarkercollector",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Allow access to capture fingernail and tongue photos.",
+        "NSMicrophoneUsageDescription": "Allow access to record voice samples."
+      }
     },
     "android": {
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
-      },
-      "predictiveBackGestureEnabled": false
+      "package": "com.yourname.biomarkercollector",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+      ]
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
+    "plugins": [
+      "expo-dev-client",
+      [
+        "react-native-vision-camera",
+        {
+          "cameraPermissionText": "Allow access to capture fingernail and tongue photos.",
+          "enableMicrophonePermission": true,
+          "microphonePermissionText": "Allow access to record voice samples.",
+          "enableFrameProcessors": true
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow access to record high-quality voice samples."
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "60d9692b-29a9-46b7-803a-aa2ddc2ff388"
+      }
     }
   }
 }
