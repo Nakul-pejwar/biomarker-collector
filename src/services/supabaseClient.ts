@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { File } from 'expo-file-system';
+import { readMediaBytes } from './storageTargetService';
 import { CollectionSession } from '../types/session';
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
@@ -41,8 +41,7 @@ export async function uploadMediaFile(
     return `local-mock://${STORAGE_BUCKET}/${remotePath}`;
   }
 
-  const file = new File(localUri);
-  const bytes = await file.bytes();
+  const bytes = await readMediaBytes(localUri);
 
   const uploadUrl = `${SUPABASE_URL}/storage/v1/object/${STORAGE_BUCKET}/${remotePath}`;
   const response = await fetch(uploadUrl, {

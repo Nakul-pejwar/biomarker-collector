@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   StyleSheet,
   Switch,
   Text,
@@ -93,7 +94,8 @@ export const AuthScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.badge}>BIOMARKER COLLECTOR</Text>
+      <Image source={require('../../assets/icon.png')} style={styles.logo} />
+      <Text style={styles.badge}>COLLECTO</Text>
       <Text style={styles.title}>Operator Sign In</Text>
       <Text style={styles.subtitle}>
         Authorized operators only. Enter your assigned Operator ID and 6-digit Access PIN.
@@ -170,6 +172,12 @@ const styles = StyleSheet.create({
     backgroundColor: SHAPLY_COLORS.bg,
     padding: 24,
     justifyContent: 'center',
+  },
+  logo: {
+    width: 78,
+    height: 78,
+    borderRadius: 20,
+    marginBottom: 14,
   },
   badge: {
     color: SHAPLY_COLORS.primary,

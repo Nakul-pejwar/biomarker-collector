@@ -35,6 +35,7 @@ export interface QueueSessionRecord {
   right_hand_path?: string | null;
   tongue_path?: string | null;
   voice_path?: string | null;
+  capture_video_path?: string | null;
   quality_report?: Record<string, unknown> | null;
   created_by?: string | null;
   created_at: string;

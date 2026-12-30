@@ -22,6 +22,7 @@ create table if not exists public.collection_sessions (
   right_hand_path text,
   tongue_path text,
   voice_path text,
+  capture_video_path text,
 
   -- Quality Validation JSON (sharpness, brightness, glare, dBFS)
   quality_report jsonb default '{}'::jsonb,
@@ -34,7 +35,8 @@ create table if not exists public.collection_sessions (
 -- Upgrade existing table if created before both_hands_path was added
 alter table public.collection_sessions
   add column if not exists both_hands_path text,
-  add column if not exists thumbs_path text;
+  add column if not exists thumbs_path text,
+  add column if not exists capture_video_path text;
 
 create index if not exists idx_collection_sessions_status
   on public.collection_sessions (status, created_at desc);

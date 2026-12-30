@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Animated,
+  AppState,
   Linking,
   ScrollView,
   StyleSheet,
@@ -16,19 +16,29 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { File } from 'expo-file-system';
 import {
   Camera,
+  CameraDevice,
   useCameraDevice,
   useCameraFormat,
   useCameraPermission,
 } from 'react-native-vision-camera';
 import { analyzeCaptureWithMediaPipe } from '../../modules/biomarker-mediapipe';
+import { StepWalkthroughOverlay, WalkthroughStepKey } from '../components/StepWalkthroughOverlay';
 import { AudioWaveformMeter } from '../components/AudioWaveformMeter';
 import { QualityStatusPill } from '../components/QualityStatusPill';
 import { PHONATION_SCRIPT } from '../config/qualityThresholds';
 import { useSession } from '../context/SessionContext';
 import { useVoiceValidator } from '../hooks/useVoiceValidator';
+import { playCompleteChime, playSuccessChime } from '../services/chimeService';
 import { persistSessionMedia } from '../services/localQueueService';
 import { updateQueueSession } from '../services/queueService';
-import { uploadMediaFile } from '../services/supabaseClient';
+import {
+  savePendingKioskSession,
+  uploadSingleOfflineKioskSession,
+} from '../services/kioskOfflineQueueService';
+import {
+  persistMediaToPreferredStorage,
+  StorageTargetType,
+} from '../services/storageTargetService';
 import { SHAPLY_COLORS } from '../theme/shaplyTheme';
 import { QualityMetrics, QueueStep, RootStackParamList } from '../types/session';
 import { analyzePhotoQuality } from '../utils/frameQuality';
@@ -61,13 +71,18 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
   const [statusPassed, setStatusPassed] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
-  const [transitionInfo, setTransitionInfo] = useState<{
-    completedTitle: string;
-    nextTitle: string;
-    nextHint: string;
-  } | null>(null);
-  const transitionAnim = useRef(new Animated.Value(0)).current;
-  const isTransitioningRef = useRef<boolean>(false);
+  const [completionNote, setCompletionNote] = useState<string>('Next participant please. Returning to queue...');
+  const [walkthroughStep, setWalkthroughStep] = useState<WalkthroughStepKey | null>('eight_fingers');
+  const isTransitioningRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isTransitioningRef.current = true;
+    const t = setTimeout(() => {
+      setWalkthroughStep(null);
+      isTransitioningRef.current = false;
+    }, 5000);
+    return () => clearTimeout(t);
+  }, []);
 
   const [samples, setSamples] = useState<{
     eightFingers?: CapturedSample;
@@ -79,6 +94,10 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
   const isCheckingRef = useRef<boolean>(false);
   const uploadStartedRef = useRef<boolean>(false);
   const consecutiveRef = useRef<number>(0);
+  const videoUriRef = useRef<string | null>(null);
+  const isVideoRecordingRef = useRef<boolean>(false);
+  const videoStartedOnceRef = useRef<boolean>(false);
+  const videoStopResolverRef = useRef<((uri: string | null) => void) | null>(null);
   const sessionStartedAtRef = useRef<number>(Date.now());
   const eventsRef = useRef<Array<{ event: string; seconds: number; method?: string }>>([
     { event: 'session_started', seconds: 0 },
@@ -92,11 +111,114 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
     return () => clearInterval(t);
   }, []);
 
-  const device = useCameraDevice(cameraPosition);
+  const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
+  const [isCameraInitialized, setIsCameraInitialized] = useState(false);
+  const [fallbackDevice, setFallbackDevice] = useState<CameraDevice | undefined>(undefined);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      setIsAppActive(next === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
+  const hookDevice = useCameraDevice(cameraPosition);
+  const device = hookDevice ?? fallbackDevice;
+
+  useEffect(() => {
+    if (hookDevice) {
+      setFallbackDevice(undefined);
+      return;
+    }
+    if (!isFocused || !isAppActive || !hasPermission) return;
+
+    const refreshDevices = () => {
+      const list = Camera.getAvailableCameraDevices();
+      const match =
+        list.find((d) => d.position === cameraPosition) ?? list[0];
+      if (match) {
+        setFallbackDevice(match);
+      }
+    };
+
+    refreshDevices();
+    const timer = setInterval(refreshDevices, 600);
+    return () => clearInterval(timer);
+  }, [cameraPosition, hasPermission, hookDevice, isAppActive, isFocused]);
+
   const format = useCameraFormat(device, [
+    { videoResolution: { width: 1280, height: 720 } },
     { photoResolution: { width: 1280, height: 720 } },
     { fps: 30 },
   ]);
+
+  const startSessionVideo = useCallback(() => {
+    if (!cameraRef.current || isVideoRecordingRef.current || videoStartedOnceRef.current) {
+      return;
+    }
+    videoStartedOnceRef.current = true;
+    isVideoRecordingRef.current = true;
+    try {
+      cameraRef.current.startRecording({
+        fileType: 'mp4',
+        onRecordingFinished: (video) => {
+          isVideoRecordingRef.current = false;
+          const uri = video.path.startsWith('file://') ? video.path : `file://${video.path}`;
+          videoUriRef.current = uri;
+          if (videoStopResolverRef.current) {
+            videoStopResolverRef.current(uri);
+            videoStopResolverRef.current = null;
+          }
+        },
+        onRecordingError: (err) => {
+          console.warn('[KioskCaptureScreen] Video recording error:', err.code, err.message);
+          isVideoRecordingRef.current = false;
+          if (videoStopResolverRef.current) {
+            videoStopResolverRef.current(null);
+            videoStopResolverRef.current = null;
+          }
+        },
+      });
+    } catch (err) {
+      console.warn('[KioskCaptureScreen] Failed to start video recording:', err);
+      isVideoRecordingRef.current = false;
+    }
+  }, []);
+
+  const stopSessionVideo = useCallback(async (): Promise<string | null> => {
+    if (!isVideoRecordingRef.current || !cameraRef.current) {
+      return videoUriRef.current;
+    }
+    return new Promise<string | null>((resolve) => {
+      const timeout = setTimeout(() => {
+        if (videoStopResolverRef.current) {
+          videoStopResolverRef.current = null;
+          resolve(videoUriRef.current);
+        }
+      }, 4000);
+
+      videoStopResolverRef.current = (uri) => {
+        clearTimeout(timeout);
+        resolve(uri);
+      };
+
+      void cameraRef.current?.stopRecording().catch((err) => {
+        clearTimeout(timeout);
+        isVideoRecordingRef.current = false;
+        videoStopResolverRef.current = null;
+        console.warn('[KioskCaptureScreen] stopRecording error:', err);
+        resolve(videoUriRef.current);
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (isVideoRecordingRef.current && cameraRef.current) {
+        void cameraRef.current.stopRecording().catch(() => {});
+      }
+    };
+  }, []);
 
   const voice = useVoiceValidator(thresholds.voice);
 
@@ -112,45 +234,21 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
       const sec = Number(((Date.now() - sessionStartedAtRef.current) / 1000).toFixed(3));
       eventsRef.current.push({ event: `${nextStep}_prompt`, seconds: sec });
 
-      const showPopup =
-        nextStep === 'both_thumbs' ||
-        nextStep === 'tongue' ||
-        nextStep === 'voice';
-
-      if (showPopup) {
+      if (nextStep === 'both_thumbs' || nextStep === 'tongue') {
         isTransitioningRef.current = true;
         Vibration.vibrate(80);
-        const info =
-          nextStep === 'both_thumbs'
-            ? {
-                completedTitle: '8 Fingers Captured!',
-                nextTitle: 'Next: Step 2 — Both Thumbs',
-                nextHint: 'Place both thumbs side-by-side in front of the camera',
-              }
-            : nextStep === 'tongue'
-            ? {
-                completedTitle: 'Both Thumbs Captured!',
-                nextTitle: 'Next: Step 3 — Tongue Surface',
-                nextHint: 'Open your mouth wide and extend your tongue',
-              }
-            : {
-                completedTitle: 'Tongue Captured!',
-                nextTitle: 'Next: Step 4 — Voice Capture',
-                nextHint: 'Stay quiet 1.5s, then say "Ahhh" for 5 seconds',
-              };
-
-        setTransitionInfo(info);
-        transitionAnim.setValue(0);
-        Animated.spring(transitionAnim, {
-          toValue: 1,
-          useNativeDriver: true,
-          friction: 7,
-        }).start();
-
+        playSuccessChime();
+        setWalkthroughStep(nextStep);
         setTimeout(() => {
-          setTransitionInfo(null);
+          setWalkthroughStep(null);
           isTransitioningRef.current = false;
-        }, 1500);
+        }, 5000);
+      } else if (nextStep === 'voice') {
+        await stopSessionVideo();
+        Vibration.vibrate(80);
+        playSuccessChime();
+        setWalkthroughStep(null);
+        isTransitioningRef.current = false;
       }
 
       setStep(nextStep);
@@ -170,11 +268,19 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
         // Non-fatal if offline
       }
     },
-    [queueSession.id, transitionAnim]
+    [queueSession.id]
   );
 
   const checkAndAutoCapture = useCallback(async () => {
-    if (!cameraRef.current || isCheckingRef.current || isTransitioningRef.current) return;
+    if (
+      !cameraRef.current ||
+      !isCameraInitialized ||
+      !isAppActive ||
+      isCheckingRef.current ||
+      isTransitioningRef.current
+    ) {
+      return;
+    }
     if (step !== 'eight_fingers' && step !== 'both_thumbs' && step !== 'tongue') return;
 
     isCheckingRef.current = true;
@@ -187,7 +293,12 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
       });
       rawUri = photo.path.startsWith('file://') ? photo.path : `file://${photo.path}`;
 
-      const mp = await analyzeCaptureWithMediaPipe(rawUri);
+      let mp = null;
+      try {
+        mp = await analyzeCaptureWithMediaPipe(rawUri);
+      } catch (mpErr) {
+        console.warn('[KioskCaptureScreen] MediaPipe fallback:', mpErr);
+      }
       const fallback = mp ? null : await analyzePhotoQuality(rawUri);
 
       const brightnessMean = mp ? mp.brightnessMean : fallback?.brightnessMean ?? 0;
@@ -235,7 +346,21 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
                 (f) => f.x >= 0.05 && f.x <= 0.95 && f.y >= 0.05 && f.y <= 0.95
               );
 
+            const oneHandThumb =
+              mp.handsCount >= 1 &&
+              thumbTips.length >= 1 &&
+              thumbTips.every(
+                (f) => f.x >= 0.05 && f.x <= 0.95 && f.y >= 0.05 && f.y <= 0.95
+              );
+
             if (!twoThumbsByMp) {
+              if (!oneHandThumb) {
+                consecutiveRef.current = 0;
+                safeDeleteFile(rawUri);
+                setStatusPassed(false);
+                setStatusMessage('Place BOTH thumbs side-by-side in front of the camera');
+                return;
+              }
               const thumbPixelCheck = await analyzePhotoQuality(rawUri);
               if (thumbPixelCheck.skinRatio < 0.08) {
                 consecutiveRef.current = 0;
@@ -436,13 +561,25 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
     } finally {
       isCheckingRef.current = false;
     }
-  }, [advanceStep, queueSession.id, step, thresholds]);
+  }, [advanceStep, isAppActive, isCameraInitialized, queueSession.id, step, thresholds]);
 
   const isCameraStep =
     step === 'eight_fingers' || step === 'both_thumbs' || step === 'tongue';
 
   useEffect(() => {
-    if (!isFocused || !hasPermission || !isCameraStep || !device) return;
+    if (!isFocused || !isCameraStep || !isAppActive || !device) {
+      setIsCameraInitialized(false);
+    }
+  }, [device, isAppActive, isCameraStep, isFocused]);
+
+  useEffect(() => {
+    if (!isFocused || !hasPermission || !isCameraStep || !device || !isAppActive || !isCameraInitialized) {
+      return;
+    }
+
+    if (step === 'eight_fingers' && !videoStartedOnceRef.current) {
+      startSessionVideo();
+    }
 
     const initialTimer = setTimeout(() => {
       void checkAndAutoCapture();
@@ -456,74 +593,123 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, [checkAndAutoCapture, device, hasPermission, isCameraStep, isFocused]);
+  }, [
+    checkAndAutoCapture,
+    device,
+    hasPermission,
+    isAppActive,
+    isCameraInitialized,
+    isCameraStep,
+    isFocused,
+    startSessionVideo,
+    step,
+  ]);
 
   const finishAndUpload = useCallback(async () => {
     if (!voice.recordedUri || uploadStartedRef.current) return;
     uploadStartedRef.current = true;
     try {
       await advanceStep('uploading');
-      const voiceLocalUri = await persistSessionMedia(
-        queueSession.id,
-        voice.recordedUri,
-        'voice.wav'
-      );
 
-      const prefix = `${queueSession.subject_code}/${queueSession.id}`;
-      const [eightFingersPath, thumbsPath, tonguePath, voicePath] = await Promise.all([
+      // 1. Always persist all captured files (3 photos + Steps 1-3 video + voice WAV) to SD Card first (or Internal fallback)
+      const [eightSaved, thumbsSaved, tongueSaved, voiceSaved, videoSaved] = await Promise.all([
         samples.eightFingers
-          ? uploadMediaFile(
+          ? persistMediaToPreferredStorage(
+              queueSession.id,
               samples.eightFingers.localUri,
-              `${prefix}/eight_fingers.jpg`,
+              'eight_fingers.jpg',
               'image/jpeg'
             )
           : Promise.resolve(null),
         samples.bothThumbs
-          ? uploadMediaFile(
+          ? persistMediaToPreferredStorage(
+              queueSession.id,
               samples.bothThumbs.localUri,
-              `${prefix}/both_thumbs.jpg`,
+              'both_thumbs.jpg',
               'image/jpeg'
             )
           : Promise.resolve(null),
         samples.tongue
-          ? uploadMediaFile(samples.tongue.localUri, `${prefix}/tongue.jpg`, 'image/jpeg')
+          ? persistMediaToPreferredStorage(
+              queueSession.id,
+              samples.tongue.localUri,
+              'tongue.jpg',
+              'image/jpeg'
+            )
           : Promise.resolve(null),
-        uploadMediaFile(voiceLocalUri, `${prefix}/voice.wav`, 'audio/wav'),
+        persistMediaToPreferredStorage(
+          queueSession.id,
+          voice.recordedUri,
+          'voice.wav',
+          'audio/wav'
+        ),
+        videoUriRef.current
+          ? persistMediaToPreferredStorage(
+              queueSession.id,
+              videoUriRef.current,
+              'capture_video.mp4',
+              'video/mp4'
+            )
+          : Promise.resolve(null),
       ]);
 
-      await updateQueueSession(queueSession.id, {
-        status: 'completed',
-        current_step: 'completed',
-        both_hands_path: eightFingersPath,
-        thumbs_path: thumbsPath,
-        left_hand_path: null,
-        right_hand_path: null,
-        tongue_path: tonguePath,
-        voice_path: voicePath,
-        quality_report: {
-          captureType: 'eight_fingers_plus_thumbs',
-          eightFingers: samples.eightFingers?.metrics,
-          bothThumbs: samples.bothThumbs?.metrics,
-          tongue: samples.tongue?.metrics,
-          voice: {
-            ...voice.latestMetrics,
-            phonationScript: [...PHONATION_SCRIPT],
-            phonationDurationSec: thresholds.voice.phonationDurationSec,
-            phonationRounds: thresholds.voice.phonationRounds,
-          },
-          events: eventsRef.current,
+      const storageType: StorageTargetType = voiceSaved.storageType;
+      const qualityReport = {
+        captureType: 'eight_fingers_plus_thumbs',
+        storageType,
+        hasCaptureVideo: Boolean(videoSaved?.uri),
+        eightFingers: samples.eightFingers?.metrics,
+        bothThumbs: samples.bothThumbs?.metrics,
+        tongue: samples.tongue?.metrics,
+        voice: {
+          ...voice.latestMetrics,
+          phonationScript: [...PHONATION_SCRIPT],
+          phonationDurationSec: thresholds.voice.phonationDurationSec,
+          phonationRounds: thresholds.voice.phonationRounds,
         },
-        completed_at: new Date().toISOString(),
-      });
+        events: eventsRef.current,
+      };
 
+      const offlineRecord = {
+        sessionId: queueSession.id,
+        subjectCode: queueSession.subject_code,
+        fullName: queueSession.full_name,
+        storageType,
+        status: 'pending_sync' as const,
+        localPaths: {
+          eightFingers: eightSaved?.uri,
+          bothThumbs: thumbsSaved?.uri,
+          tongue: tongueSaved?.uri,
+          voice: voiceSaved.uri,
+          video: videoSaved?.uri,
+        },
+        qualityReport,
+        completedAt: new Date().toISOString(),
+      };
+
+      await savePendingKioskSession(offlineRecord);
+
+      // 2. Try uploading to Supabase now; if offline, keep queued safely for later sync
+      try {
+        await uploadSingleOfflineKioskSession(offlineRecord);
+        setCompletionNote(
+          `Saved (${storageType === 'sd_card' ? 'SD Card' : 'Internal'}) & synced to cloud.`
+        );
+      } catch {
+        setCompletionNote(
+          `Saved offline to ${storageType === 'sd_card' ? 'SD Card' : 'Internal Storage'}. Will sync when online.`
+        );
+      }
+
+      playCompleteChime();
       setStep('completed');
       setTimeout(() => {
-        navigation.navigate('KioskQueue');
+        navigation.replace('KioskQueue');
       }, 3000);
     } catch (err) {
       uploadStartedRef.current = false;
       const msg = err instanceof Error ? err.message : String(err);
-      Alert.alert('Upload Failed', msg);
+      Alert.alert('Save Failed', msg);
       setStep('voice');
       voice.reset();
     }
@@ -531,6 +717,7 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
     advanceStep,
     navigation,
     queueSession.id,
+    queueSession.full_name,
     queueSession.subject_code,
     samples.bothThumbs,
     samples.eightFingers,
@@ -559,13 +746,19 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
   const voicePassed = voice.latestMetrics.passed;
 
   useEffect(() => {
-    if (step !== 'voice') return;
+    if (step !== 'voice' || walkthroughStep !== null) return;
 
     if (voicePhase === 'idle') {
       const t = setTimeout(() => {
         void voiceActionsRef.current.startAmbientCheck();
-      }, 350);
-      return () => clearTimeout(t);
+      }, 300);
+      const retry = setInterval(() => {
+        void voiceActionsRef.current.startAmbientCheck();
+      }, 2500);
+      return () => {
+        clearTimeout(t);
+        clearInterval(retry);
+      };
     }
 
     if (voicePhase === 'ready_to_record') {
@@ -592,7 +785,7 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
     if (voicePhase === 'ambient_failed' || voicePhase === 'failed_validation') {
       const t = setTimeout(() => {
         voiceActionsRef.current.reset();
-      }, 2000);
+      }, 5000);
       return () => clearTimeout(t);
     }
   }, [
@@ -640,9 +833,7 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
       <View style={styles.centered}>
         <Text style={styles.doneBadge}>ALL SAMPLES RECORDED</Text>
         <Text style={styles.doneTitle}>Thank You, {queueSession.full_name}!</Text>
-        <Text style={styles.doneSub}>
-          Next participant please. Returning to queue...
-        </Text>
+        <Text style={styles.doneSub}>{completionNote}</Text>
       </View>
     );
   }
@@ -669,7 +860,8 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
     const currentSyllable = PHONATION_SCRIPT[syllableIdx];
 
     return (
-      <ScrollView style={styles.container} contentContainerStyle={styles.voiceContent}>
+      <View style={styles.container}>
+        <ScrollView style={styles.container} contentContainerStyle={styles.voiceContent}>
         <Text style={styles.participantTag}>
           {queueSession.full_name} ({queueSession.subject_code}) • {elapsedSec.toFixed(1)}s
         </Text>
@@ -685,6 +877,8 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
             ? 'Room too noisy — retrying automatically...'
             : voice.phase === 'failed_validation'
             ? 'Speak louder & clearer — retrying automatically...'
+            : voice.phase === 'ready_to_record'
+            ? 'Starting voice recording...'
             : 'Preparing microphone...'}
         </Text>
 
@@ -750,14 +944,8 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
           ambientLimitDbfs={thresholds.voice.maxAmbientNoiseDbfs}
           clippingLimitDbfs={thresholds.voice.maxPeakDbfs}
         />
-        {transitionInfo && (
-          <View style={styles.voiceTransitionCard}>
-            <Text style={styles.transitionDone}>✓ {transitionInfo.completedTitle}</Text>
-            <Text style={styles.transitionNext}>{transitionInfo.nextTitle}</Text>
-            <Text style={styles.transitionHint}>{transitionInfo.nextHint}</Text>
-          </View>
-        )}
-      </ScrollView>
+        </ScrollView>
+      </View>
     );
   }
 
@@ -776,10 +964,14 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
           style={StyleSheet.absoluteFill}
           device={device}
           format={format}
-          isActive={isFocused && isCameraStep}
+          isActive={isFocused && isCameraStep && isAppActive}
           photo
-          video={false}
+          video
           audio={false}
+          onInitialized={() => {
+            setIsCameraInitialized(true);
+            setCameraError(null);
+          }}
           onError={(err) => {
             console.warn('[KioskCaptureScreen] Camera error:', err.code, err.message);
             setCameraError(`${err.code}: ${err.message}`);
@@ -841,32 +1033,8 @@ export const KioskCaptureScreen: React.FC<Props> = ({ navigation, route }) => {
         )}
       </View>
 
-      {transitionInfo && (
-        <View pointerEvents="none" style={styles.transitionOverlay}>
-          <Animated.View
-            style={[
-              styles.transitionCard,
-              {
-                opacity: transitionAnim,
-                transform: [
-                  {
-                    scale: transitionAnim.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.85, 1],
-                    }),
-                  },
-                ],
-              },
-            ]}
-          >
-            <View style={styles.checkBadge}>
-              <Text style={styles.checkMark}>✓</Text>
-            </View>
-            <Text style={styles.transitionDone}>{transitionInfo.completedTitle}</Text>
-            <Text style={styles.transitionNext}>{transitionInfo.nextTitle}</Text>
-            <Text style={styles.transitionHint}>{transitionInfo.nextHint}</Text>
-          </Animated.View>
-        </View>
+      {walkthroughStep && (
+        <StepWalkthroughOverlay step={walkthroughStep} durationMs={5000} />
       )}
 
       <View style={styles.bottomBar}>
@@ -904,6 +1072,17 @@ const styles = StyleSheet.create({
     borderColor: SHAPLY_COLORS.border,
   },
   participantTag: { color: SHAPLY_COLORS.violet, fontSize: 12, fontWeight: '800' },
+  stepHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 4,
+  },
+  stepCue: {
+    color: SHAPLY_COLORS.textSecondary,
+    fontSize: 12,
+    marginTop: 2,
+  },
   stepTitle: {
     color: SHAPLY_COLORS.textPrimary,
     fontSize: 20,

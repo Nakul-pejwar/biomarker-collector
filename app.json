@@ -1,10 +1,10 @@
 {
   "expo": {
-    "name": "Biomarker Collector",
+    "name": "Collecto",
     "slug": "biomarker-collector",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "assetBundlePatterns": [
       "**/*"
     ],
@@ -24,7 +24,11 @@
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
-      ]
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0D0D11"
+      }
     },
     "plugins": [
       "expo-dev-client",
@@ -56,6 +60,12 @@
       "eas": {
         "projectId": "60d9692b-29a9-46b7-803a-aa2ddc2ff388"
       }
+    },
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0D0D11"
     }
   }
 }

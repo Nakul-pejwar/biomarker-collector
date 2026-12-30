@@ -1,10 +1,15 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { CollectionSession } from '../types/session';
 
-const QUEUE_DIR_NAME = 'biomarker_sessions';
+const APP_FOLDER_NAME = 'Collecto';
+const SESSIONS_SUBDIR = 'sessions';
 
 function getQueueRootDir(): Directory {
-  const dir = new Directory(Paths.document, QUEUE_DIR_NAME);
+  const appRoot = new Directory(Paths.document, APP_FOLDER_NAME);
+  if (!appRoot.exists) {
+    appRoot.create({ intermediates: true, idempotent: true });
+  }
+  const dir = new Directory(appRoot, SESSIONS_SUBDIR);
   if (!dir.exists) {
     dir.create({ intermediates: true, idempotent: true });
   }
@@ -42,7 +47,7 @@ export async function persistSessionMedia(
       if (destFile.exists) {
         destFile.delete();
       }
-      srcFile.copy(destFile);
+      await srcFile.copy(destFile);
       return destFile.uri;
     }
   } catch {

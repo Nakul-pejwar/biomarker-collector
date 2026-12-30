@@ -143,6 +143,26 @@ export const OperatorDashboardScreen: React.FC<Props> = ({ navigation }) => {
     }
   };
 
+  const handleCancelInProgress = (item: QueueSessionRecord) => {
+    Alert.alert(
+      'Reset Active Session',
+      `Return ${item.full_name} to the waiting queue?`,
+      [
+        { text: 'Keep Running', style: 'cancel' },
+        {
+          text: 'Reset',
+          style: 'destructive',
+          onPress: () => {
+            void updateQueueSession(item.id, {
+              status: 'waiting',
+              current_step: 'waiting',
+            }).then(loadSessions);
+          },
+        },
+      ]
+    );
+  };
+
   const handleRemoveWaiting = (item: QueueSessionRecord) => {
     Alert.alert('Remove Client', `Remove ${item.full_name} from the waiting queue?`, [
       { text: 'Cancel', style: 'cancel' },
@@ -247,9 +267,17 @@ export const OperatorDashboardScreen: React.FC<Props> = ({ navigation }) => {
                     {item.subject_code} • {STEP_LABELS[item.current_step ?? 'eight_fingers'] ?? item.current_step}
                   </Text>
                 </View>
-                <View style={styles.onlinePill}>
-                  <View style={styles.onlineDot} />
-                  <Text style={styles.onlineText}>live</Text>
+                <View style={styles.waitingActions}>
+                  <View style={styles.onlinePill}>
+                    <View style={styles.onlineDot} />
+                    <Text style={styles.onlineText}>live</Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.removeBtn}
+                    onPress={() => handleCancelInProgress(item)}
+                  >
+                    <Text style={styles.removeBtnText}>✕</Text>
+                  </TouchableOpacity>
                 </View>
               </View>
             </View>

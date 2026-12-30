@@ -17,7 +17,17 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSession } from '../context/SessionContext';
 import { clearOperatorSession } from '../services/authService';
 import { clearSavedDeviceRole } from '../services/deviceRoleService';
+import {
+  listCompletedOfflineSessionIds,
+  listPendingKioskSessions,
+  syncPendingKioskSessions,
+} from '../services/kioskOfflineQueueService';
 import { listQueueSessions, subscribeToQueue } from '../services/queueService';
+import {
+  clearSdCardUri,
+  pickSdCardDirectory,
+  resolveStorageTarget,
+} from '../services/storageTargetService';
 import { isSupabaseConfigured } from '../services/supabaseClient';
 import { SHAPLY_COLORS } from '../theme/shaplyTheme';
 import { QueueSessionRecord, RootStackParamList } from '../types/session';
@@ -31,15 +41,25 @@ export const KioskQueueScreen: React.FC<Props> = ({ navigation }) => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [missingPerms, setMissingPerms] = useState<string[]>([]);
+  const [storageLabel, setStorageLabel] = useState<string>('Internal');
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [syncing, setSyncing] = useState<boolean>(false);
   const launchedSessionIdRef = useRef<string | null>(null);
 
   const loadQueue = useCallback(async () => {
     try {
       setRefreshing(true);
-      const all = await listQueueSessions();
-      setWaitingClients(all.filter((s) => s.status === 'waiting'));
+      const [all, completedOfflineIds] = await Promise.all([
+        listQueueSessions(),
+        listCompletedOfflineSessionIds(),
+      ]);
+      setWaitingClients(
+        all.filter((s) => s.status === 'waiting' && !completedOfflineIds.has(s.id))
+      );
 
-      const activeClient = all.find((s) => s.status === 'in_progress');
+      const activeClient = all.find(
+        (s) => s.status === 'in_progress' && !completedOfflineIds.has(s.id)
+      );
       if (
         isFocused &&
         activeClient &&
@@ -80,13 +100,53 @@ export const KioskQueueScreen: React.FC<Props> = ({ navigation }) => {
     await checkPermissions();
   };
 
+  const refreshStorageAndSync = useCallback(async () => {
+    const target = await resolveStorageTarget();
+    setStorageLabel(target.label);
+    const pending = await listPendingKioskSessions();
+    setPendingSyncCount(pending.length);
+    if (pending.length > 0 && isSupabaseConfigured()) {
+      setSyncing(true);
+      try {
+        await syncPendingKioskSessions();
+        const remaining = await listPendingKioskSessions();
+        setPendingSyncCount(remaining.length);
+      } finally {
+        setSyncing(false);
+      }
+    }
+  }, []);
+
+  const handleChooseStorage = () => {
+    Alert.alert(
+      'Storage Location',
+      `Active: ${storageLabel}. Prefer SD Card first, falling back to Internal Storage if absent.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Use Internal Only',
+          onPress: () => {
+            void clearSdCardUri().then(refreshStorageAndSync);
+          },
+        },
+        {
+          text: 'Select SD Card Folder',
+          onPress: () => {
+            void pickSdCardDirectory().then(refreshStorageAndSync);
+          },
+        },
+      ]
+    );
+  };
+
   useEffect(() => {
     if (isFocused) {
       void checkPermissions();
+      void refreshStorageAndSync();
       launchedSessionIdRef.current = null;
       void loadQueue();
     }
-  }, [checkPermissions, isFocused, loadQueue]);
+  }, [checkPermissions, isFocused, loadQueue, refreshStorageAndSync]);
 
   useEffect(() => {
     const unsubscribe = subscribeToQueue(() => {
@@ -125,6 +185,23 @@ export const KioskQueueScreen: React.FC<Props> = ({ navigation }) => {
             <Text style={styles.switchText}>Out</Text>
           </TouchableOpacity>
         </View>
+      </View>
+
+      <View style={styles.storageRow}>
+        <TouchableOpacity style={styles.storagePill} onPress={handleChooseStorage}>
+          <Text style={styles.storagePillText}>Storage: {storageLabel} (Tap to set SD)</Text>
+        </TouchableOpacity>
+        {pendingSyncCount > 0 && (
+          <TouchableOpacity
+            style={styles.syncPill}
+            disabled={syncing}
+            onPress={() => void refreshStorageAndSync()}
+          >
+            <Text style={styles.syncPillText}>
+              {syncing ? 'Syncing...' : `Sync Pending (${pendingSyncCount})`}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {missingPerms.length > 0 && (
@@ -221,6 +298,37 @@ const styles = StyleSheet.create({
     borderColor: SHAPLY_COLORS.border,
   },
   switchText: { color: SHAPLY_COLORS.textPrimary, fontSize: 12, fontWeight: '700' },
+  storageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 12,
+  },
+  storagePill: {
+    backgroundColor: SHAPLY_COLORS.surface,
+    borderWidth: 1,
+    borderColor: SHAPLY_COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  storagePillText: {
+    color: SHAPLY_COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  syncPill: {
+    backgroundColor: SHAPLY_COLORS.primary,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  syncPillText: {
+    color: SHAPLY_COLORS.primaryText,
+    fontSize: 12,
+    fontWeight: '800',
+  },
   permBanner: {
     backgroundColor: SHAPLY_COLORS.dangerBg,
     borderWidth: 1,

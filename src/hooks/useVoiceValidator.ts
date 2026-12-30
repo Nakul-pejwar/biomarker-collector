@@ -44,29 +44,51 @@ export function useVoiceValidator(thresholds: QualityThresholds['voice']) {
   const recordStartTimeRef = useRef<number | null>(null);
   const meteringReceivedRef = useRef<boolean>(false);
 
+  const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+    Promise.race([
+      promise,
+      new Promise<T>((_, reject) =>
+        setTimeout(() => reject(new Error(`${label} timed out`)), ms)
+      ),
+    ]);
+
   const ensureMicPermission = useCallback(async (): Promise<boolean> => {
-    let status = await AudioModule.getRecordingPermissionsAsync();
-    if (!status.granted) {
-      status = await AudioModule.requestRecordingPermissionsAsync();
-    }
-    setHasPermission(status.granted);
-    if (!status.granted) {
-      setErrorMessage('Microphone permission not granted');
-      Alert.alert(
-        'Microphone Permission Required',
-        'Please allow microphone access in Settings to record voice samples.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Open Settings', onPress: () => void Linking.openSettings() },
-        ]
+    try {
+      let status = await withTimeout(
+        AudioModule.getRecordingPermissionsAsync(),
+        1500,
+        'Permission check'
       );
+      if (!status.granted) {
+        status = await AudioModule.requestRecordingPermissionsAsync();
+      }
+      setHasPermission(status.granted);
+      if (!status.granted) {
+        setErrorMessage('Microphone permission not granted');
+        Alert.alert(
+          'Microphone Permission Required',
+          'Please allow microphone access in Settings to record voice samples.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => void Linking.openSettings() },
+          ]
+        );
+        return false;
+      }
+      await withTimeout(
+        setAudioModeAsync({
+          allowsRecording: true,
+          playsInSilentMode: true,
+        }),
+        1500,
+        'Audio mode'
+      ).catch(() => undefined);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(`Mic setup failed: ${msg}`);
       return false;
     }
-    await setAudioModeAsync({
-      allowsRecording: true,
-      playsInSilentMode: true,
-    });
-    return true;
   }, []);
 
   useEffect(() => {
@@ -122,12 +144,15 @@ export function useVoiceValidator(thresholds: QualityThresholds['voice']) {
   const startAmbientCheck = useCallback(async () => {
     try {
       setErrorMessage(null);
-      const granted = await ensureMicPermission();
-      if (!granted) return;
-
       ambientSamplesRef.current = [];
       meteringReceivedRef.current = false;
       setPhase('checking_ambient');
+
+      const granted = await ensureMicPermission();
+      if (!granted) {
+        setPhase('idle');
+        return;
+      }
 
       await recorder.prepareToRecordAsync();
       recorder.record();
