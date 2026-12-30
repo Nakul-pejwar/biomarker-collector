@@ -46,3 +46,4 @@ modules/**/android/.gradle/
 *.aab
 .env
 OPERATOR_CREDENTIALS.md
+supabase/operators_seed.sql

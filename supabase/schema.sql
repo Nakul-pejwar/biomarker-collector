@@ -86,16 +86,8 @@ exception
   when duplicate_object then null;
 end $$;
 
-insert into public.operators (operator_id, display_name, access_pin, is_active)
-values
-  ('operator_01', 'Operator 01', '482915', true),
-  ('operator_02', 'Operator 02', '739204', true),
-  ('operator_03', 'Operator 03', '195847', true),
-  ('operator_04', 'Operator 04', '604382', true),
-  ('operator_05', 'Operator 05', '851479', true),
-  ('operator_06', 'Operator 06', '273961', true),
-  ('operator_07', 'Operator 07', '940518', true),
-  ('operator_08', 'Operator 08', '368152', true),
-  ('operator_09', 'Operator 09', '517639', true),
-  ('operator_10', 'Operator 10', '824703', true)
-on conflict (operator_id) do nothing;
+-- Seed your operator accounts privately (do not commit real PINs to Git):
+-- See local-only supabase/operators_seed.sql or run:
+-- insert into public.operators (operator_id, display_name, access_pin, is_active)
+-- values ('operator_01', 'Operator 01', '<6_DIGIT_PIN>', true)
+-- on conflict (operator_id) do nothing;
