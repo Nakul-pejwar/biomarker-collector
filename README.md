@@ -104,8 +104,3 @@ Because Collecto uses custom native modules (`VisionCamera` and `biomarker-media
   ```bash
   eas build --profile preview --platform android
   ```
-
----
-
-## Security Notes
-- `.env` and `OPERATOR_CREDENTIALS.md` are excluded in `.gitignore` so API keys and operator PINs are never committed to version control.
